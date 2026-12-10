@@ -1,4 +1,4 @@
-FROM ubuntu:24.04 AS nginx_awslc_build
+FROM ubuntu:26.04 AS nginx_awslc_build
 LABEL maintainer="Dmytro Burianov <dmytro@burianov.net>"
 ARG TARGETARCH
 ARG GOLANG_VERSION=1.26.7
@@ -271,7 +271,7 @@ FROM dburianov/geoip:latest AS geoip
 FROM dburianov/curl:latest AS curl
 FROM dburianov/openssl:latest AS openssl
 FROM nginx_awslc_build AS nginx-build
-FROM ubuntu:24.04 AS nginx-release
+FROM ubuntu:26.04 AS nginx-release
 
 LABEL maintainer="Dmytro Burianov <dmytro@burianov.net>"
 ARG CACHEBUST=0
