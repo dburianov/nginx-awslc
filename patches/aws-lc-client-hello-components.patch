@@ -1,0 +1,523 @@
+diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
+index 69265ec00..bfb3b3a8a 100644
+--- a/include/openssl/ssl.h
++++ b/include/openssl/ssl.h
+@@ -2046,6 +2046,84 @@ OPENSSL_EXPORT STACK_OF(SSL_CIPHER) *SSL_get_client_ciphers(const SSL *ssl);
+ // or unsupported Cipher IDs.
+ OPENSSL_EXPORT size_t SSL_client_hello_get0_ciphers(SSL *ssl, const unsigned char **out);
+ 
++// The functions below expose the components of the ClientHello received by a
++// server.  They are intended for TLS client fingerprinting implementations
++// such as JA3 and JA4, which need the values that were *offered* by the client
++// rather than the ones that were eventually negotiated.
++//
++// The ClientHello is captured while it is processed and the returned buffers
++// stay valid for the lifetime of |ssl|.  They are owned by |ssl| and must not
++// be freed by the caller.  Every accessor returns NULL (and sets |*out_len| to
++// zero, where applicable) when the data is not available, for example on a
++// client connection, before the ClientHello has been read, or when capture has
++// been disabled with |SSL_CTX_set_client_hello_capture|.
++
++// SSL_CTX_set_client_hello_capture enables or disables the capture of the
++// ClientHello on |ctx|.  Capture is enabled by default.  Turning it off frees
++// the memory that would otherwise be used to retain the ClientHello of every
++// server connection.
++OPENSSL_EXPORT void SSL_CTX_set_client_hello_capture(SSL_CTX *ctx, int on);
++
++// SSL_client_hello_get_raw returns the raw ClientHello body, that is the bytes
++// starting at the client version field ("legacy_version") and ending after the
++// extensions block.  The handshake header (message type and the three-byte
++// length) is not included.
++OPENSSL_EXPORT const uint8_t *SSL_client_hello_get_raw(const SSL *ssl,
++                                                       size_t *out_len);
++
++// SSL_client_hello_get_version returns the client version field of the
++// ClientHello, or zero if it is not available.
++OPENSSL_EXPORT uint16_t SSL_client_hello_get_version(const SSL *ssl);
++
++// SSL_client_hello_get_random returns the 32 byte random field of the
++// ClientHello.
++OPENSSL_EXPORT const uint8_t *SSL_client_hello_get_random(const SSL *ssl,
++                                                          size_t *out_len);
++
++// SSL_client_hello_get_session_id returns the session ID field of the
++// ClientHello.
++OPENSSL_EXPORT const uint8_t *SSL_client_hello_get_session_id(const SSL *ssl,
++                                                              size_t *out_len);
++
++// SSL_client_hello_get_cipher_suites returns the raw list of cipher suites
++// offered by the client, including the suites that are not supported by this
++// library, in the order they appear on the wire.
++OPENSSL_EXPORT const uint8_t *SSL_client_hello_get_cipher_suites(
++    const SSL *ssl, size_t *out_len);
++
++// SSL_client_hello_get_compression_methods returns the raw list of compression
++// methods offered by the client.
++OPENSSL_EXPORT const uint8_t *SSL_client_hello_get_compression_methods(
++    const SSL *ssl, size_t *out_len);
++
++// SSL_client_hello_get_extension_types writes the type of every extension
++// present in the ClientHello, in the order they appear on the wire, to
++// |out_types|.  At most |max| entries are written.  On success it returns one
++// and sets |*out_num| to the total number of extensions, which may be larger
++// than |max|.  It returns zero if the ClientHello is not available or is
++// malformed.
++OPENSSL_EXPORT int SSL_client_hello_get_extension_types(const SSL *ssl,
++                                                        uint16_t *out_types,
++                                                        size_t max,
++                                                        size_t *out_num);
++
++// SSL_client_hello_get_extension returns the contents of the extension of the
++// given type, or NULL if it is not present.  The returned contents exclude the
++// type and the length bytes.
++OPENSSL_EXPORT const uint8_t *SSL_client_hello_get_extension(
++    const SSL *ssl, uint16_t type, size_t *out_len);
++
++// SSL_client_hello_get_server_name returns the SNI host name offered by the
++// client, or NULL if the ServerName extension is absent or malformed.
++OPENSSL_EXPORT const uint8_t *SSL_client_hello_get_server_name(
++    const SSL *ssl, size_t *out_len);
++
++// SSL_client_hello_get_alpn_protocols returns the raw list of protocol names
++// offered by the client in the ALPN extension, that is a sequence of
++// one-byte-length prefixed strings, or NULL if the extension is absent.
++OPENSSL_EXPORT const uint8_t *SSL_client_hello_get_alpn_protocols(
++    const SSL *ssl, size_t *out_len);
++
+ // SSL_session_reused returns one if |ssl| performed an abbreviated handshake
+ // and zero otherwise.
+ //
+diff --git a/ssl/handshake_server.cc b/ssl/handshake_server.cc
+index 029b9ccc6..a3b3f3f0c 100644
+--- a/ssl/handshake_server.cc
++++ b/ssl/handshake_server.cc
+@@ -525,6 +525,59 @@ static bool extract_sni(SSL_HANDSHAKE *hs, uint8_t *out_alert,
+   return true;
+ }
+ 
++// ssl_capture_client_hello retains a copy of the ClientHello so that its
++// components stay available after the handshake.  See ssl.h for the public
++// accessors that consume the captured data.
++void ssl_capture_client_hello(SSL *ssl, const SSL_CLIENT_HELLO *client_hello) {
++  if (ssl->ctx == NULL || !ssl->ctx->capture_client_hello ||
++      client_hello == NULL || client_hello->client_hello == NULL ||
++      client_hello->client_hello_len == 0) {
++    return;
++  }
++
++  if (!ssl->client_hello_raw.CopyFrom(
++          Span<const uint8_t>(client_hello->client_hello,
++                              client_hello->client_hello_len))) {
++    // Retention is best effort: on allocation failure the ClientHello is
++    // simply not available to the accessors.
++    return;
++  }
++
++  ssl->client_hello_parsed = SSL_CLIENT_HELLO();
++  ssl->client_hello_parse_state = 0;
++}
++
++
++const SSL_CLIENT_HELLO *ssl_client_hello_get_parsed(SSL *ssl) {
++  if (ssl->client_hello_raw.data() == nullptr ||
++      ssl->client_hello_raw.size() == 0) {
++    return NULL;
++  }
++
++  if (ssl->client_hello_parse_state == 1) {
++    return &ssl->client_hello_parsed;
++  }
++
++  if (ssl->client_hello_parse_state == 2) {
++    return NULL;
++  }
++
++  // Mark as failed before attempting the parse so that a malformed ClientHello
++  // is never re-parsed on every accessor call.
++  ssl->client_hello_parse_state = 2;
++
++  if (!ssl_client_hello_init(ssl, &ssl->client_hello_parsed,
++                             Span<const uint8_t>(ssl->client_hello_raw.data(),
++                                                 ssl->client_hello_raw.size()))) {
++    ERR_clear_error();
++    return NULL;
++  }
++
++  ssl->client_hello_parse_state = 1;
++  return &ssl->client_hello_parsed;
++}
++
++
+ static enum ssl_hs_wait_t do_read_client_hello(SSL_HANDSHAKE *hs) {
+   SSL *const ssl = hs->ssl;
+ 
+@@ -587,6 +640,10 @@ static enum ssl_hs_wait_t do_read_client_hello_after_ech(SSL_HANDSHAKE *hs) {
+     return ssl_hs_error;
+   }
+ 
++  // Retain the ClientHello so that its offered components can still be
++  // inspected once the handshake has completed.
++  ssl_capture_client_hello(ssl, &client_hello);
++
+   // Finished parsing the ClientHello, now we can start processing it.
+   // Give the ClientHello callback a crack at things
+   const SSL_CTX* sctx = ssl->ctx.get();
+diff --git a/ssl/internal.h b/ssl/internal.h
+index bd9ca8011..abdc257a3 100644
+--- a/ssl/internal.h
++++ b/ssl/internal.h
+@@ -2449,6 +2449,18 @@ bool ssl_client_cipher_list_contains_cipher(
+ bool ssl_parse_client_cipher_list(SSL *ssl, const SSL_CLIENT_HELLO *client_hello,
+                                   UniquePtr<STACK_OF(SSL_CIPHER)> *ciphers_out);
+ 
++// ssl_capture_client_hello stores a copy of |client_hello| on |ssl| so that
++// its components remain available after the handshake.  It is a no-op when
++// capture is disabled on the context, and never fails: on allocation failure
++// the ClientHello is simply not retained.
++void ssl_capture_client_hello(SSL *ssl,
++                                             const SSL_CLIENT_HELLO *client_hello);
++
++// ssl_client_hello_get_parsed returns the cached parse of the ClientHello
++// captured on |ssl|, or NULL when there is nothing to return.  The parse is
++// performed lazily on the first call.
++const SSL_CLIENT_HELLO *ssl_client_hello_get_parsed(SSL *ssl);
++
+ 
+ // GREASE.
+ 
+@@ -4052,6 +4064,11 @@ struct ssl_ctx_st : public bssl::RefCounted<ssl_ctx_st> {
+   SSL_client_hello_cb_fn client_hello_cb = NULL;
+   void *client_hello_cb_arg = NULL;
+ 
++  // capture_client_hello enables the retention of the ClientHello of every
++  // server connection so that its components can be retrieved after the
++  // handshake.  See |SSL_CTX_set_client_hello_capture|.
++  bool capture_client_hello = true;
++
+   // TLS extensions servername callback
+   int (*servername_callback)(SSL *, int *, void *) = nullptr;
+   void *servername_arg = nullptr;
+@@ -4307,6 +4324,20 @@ struct ssl_st {
+   // Field length of ciphers in client hello. Maximum allowed size is 2^16
+   uint16_t all_client_cipher_suites_len = 0;
+ 
++  // client_hello_raw is a copy of the raw ClientHello body, that is the bytes
++  // starting at the client version field and ending after the extensions
++  // block, as received from a client during the handshake.  It backs the
++  // |SSL_client_hello_get_*| accessors used for TLS client fingerprinting.
++  // This field is NOT serialized.
++  bssl::Array<uint8_t> client_hello_raw;
++
++  // client_hello_parsed caches the parse of |client_hello_raw|.  The pointers
++  // it holds reference |client_hello_raw| and are therefore only valid for as
++  // long as that buffer lives.  client_hello_parse_state tracks the status:
++  // 0 = not attempted yet, 1 = parsed successfully, 2 = parsing failed.
++  SSL_CLIENT_HELLO client_hello_parsed = {};
++  uint8_t client_hello_parse_state = 0;
++
+   void (*info_callback)(const SSL *ssl, int type, int value) = nullptr;
+ 
+   bssl::UniquePtr<SSL_CTX> ctx;
+diff --git a/ssl/libssl.map b/ssl/libssl.map
+index ab80ffc4f..72340d2fa 100644
+--- a/ssl/libssl.map
++++ b/ssl/libssl.map
+@@ -160,6 +160,7 @@ AWS_LC_1.0 {
+     SSL_CTX_set_ciphersuites;
+     SSL_CTX_set_client_CA_list;
+     SSL_CTX_set_client_cert_cb;
++    SSL_CTX_set_client_hello_capture;
+     SSL_CTX_set_client_hello_cb;
+     SSL_CTX_set_current_time_cb;
+     SSL_CTX_set_custom_verify;
+@@ -310,7 +311,17 @@ AWS_LC_1.0 {
+     SSL_client_hello_get0_ext;
+     SSL_client_hello_get0_legacy_version;
+     SSL_client_hello_get1_extensions_present;
++    SSL_client_hello_get_alpn_protocols;
++    SSL_client_hello_get_cipher_suites;
++    SSL_client_hello_get_compression_methods;
++    SSL_client_hello_get_extension;
+     SSL_client_hello_get_extension_order;
++    SSL_client_hello_get_extension_types;
++    SSL_client_hello_get_random;
++    SSL_client_hello_get_raw;
++    SSL_client_hello_get_server_name;
++    SSL_client_hello_get_session_id;
++    SSL_client_hello_get_version;
+     SSL_client_hello_isv2;
+     SSL_connect;
+     SSL_cutthrough_complete;
+diff --git a/ssl/libssl.txt b/ssl/libssl.txt
+index 999a1e948..15d5df5b1 100644
+--- a/ssl/libssl.txt
++++ b/ssl/libssl.txt
+@@ -153,6 +153,7 @@ SSL_CTX_set_cipher_list AWS_LC_1.0 PUBLIC
+ SSL_CTX_set_ciphersuites AWS_LC_1.0 PUBLIC
+ SSL_CTX_set_client_CA_list AWS_LC_1.0 PUBLIC
+ SSL_CTX_set_client_cert_cb AWS_LC_1.0 PUBLIC
++SSL_CTX_set_client_hello_capture AWS_LC_1.0 PUBLIC
+ SSL_CTX_set_client_hello_cb AWS_LC_1.0 PUBLIC
+ SSL_CTX_set_current_time_cb AWS_LC_1.0 PUBLIC
+ SSL_CTX_set_custom_verify AWS_LC_1.0 PUBLIC
+@@ -303,7 +304,17 @@ SSL_client_hello_get0_ciphers AWS_LC_1.0 PUBLIC
+ SSL_client_hello_get0_ext AWS_LC_1.0 PUBLIC
+ SSL_client_hello_get0_legacy_version AWS_LC_1.0 PUBLIC
+ SSL_client_hello_get1_extensions_present AWS_LC_1.0 PUBLIC
++SSL_client_hello_get_alpn_protocols AWS_LC_1.0 PUBLIC
++SSL_client_hello_get_cipher_suites AWS_LC_1.0 PUBLIC
++SSL_client_hello_get_compression_methods AWS_LC_1.0 PUBLIC
++SSL_client_hello_get_extension AWS_LC_1.0 PUBLIC
+ SSL_client_hello_get_extension_order AWS_LC_1.0 PUBLIC
++SSL_client_hello_get_extension_types AWS_LC_1.0 PUBLIC
++SSL_client_hello_get_random AWS_LC_1.0 PUBLIC
++SSL_client_hello_get_raw AWS_LC_1.0 PUBLIC
++SSL_client_hello_get_server_name AWS_LC_1.0 PUBLIC
++SSL_client_hello_get_session_id AWS_LC_1.0 PUBLIC
++SSL_client_hello_get_version AWS_LC_1.0 PUBLIC
+ SSL_client_hello_isv2 AWS_LC_1.0 PUBLIC
+ SSL_connect AWS_LC_1.0 PUBLIC
+ SSL_cutthrough_complete AWS_LC_1.0 PUBLIC
+diff --git a/ssl/ssl_lib.cc b/ssl/ssl_lib.cc
+index f758c904c..12ba7b958 100644
+--- a/ssl/ssl_lib.cc
++++ b/ssl/ssl_lib.cc
+@@ -3491,6 +3491,10 @@ int SSL_clear(SSL *ssl) {
+   ssl->client_cipher_suites.reset();
+   ssl->all_client_cipher_suites.reset();
+ 
++  ssl->client_hello_raw.Reset(NULL, 0);
++  ssl->client_hello_parsed = SSL_CLIENT_HELLO();
++  ssl->client_hello_parse_state = 0;
++
+   // In OpenSSL, reusing a client |SSL| with |SSL_clear| causes the previously
+   // established session to be offered the next time around. wpa_supplicant
+   // depends on this behavior, so emulate it.
+@@ -3733,6 +3737,227 @@ size_t SSL_client_hello_get0_ciphers(SSL *ssl, const unsigned char **out) {
+   return ssl->all_client_cipher_suites_len;
+ }
+ 
++void SSL_CTX_set_client_hello_capture(SSL_CTX *ctx, int on) {
++  if (ctx == NULL) {
++    return;
++  }
++
++  ctx->capture_client_hello = on != 0;
++}
++
++
++static const SSL_CLIENT_HELLO *ssl_get_captured_client_hello(const SSL *ssl) {
++  if (ssl == NULL) {
++    return NULL;
++  }
++
++  return ssl_client_hello_get_parsed(const_cast<SSL *>(ssl));
++}
++
++
++const uint8_t *SSL_client_hello_get_raw(const SSL *ssl, size_t *out_len) {
++  if (out_len != NULL) {
++    *out_len = 0;
++  }
++
++  if (ssl == NULL || ssl->client_hello_raw.data() == NULL) {
++    return NULL;
++  }
++
++  if (out_len != NULL) {
++    *out_len = ssl->client_hello_raw.size();
++  }
++
++  return ssl->client_hello_raw.data();
++}
++
++
++uint16_t SSL_client_hello_get_version(const SSL *ssl) {
++  const SSL_CLIENT_HELLO *client_hello = ssl_get_captured_client_hello(ssl);
++  return client_hello == NULL ? 0 : client_hello->version;
++}
++
++
++const uint8_t *SSL_client_hello_get_random(const SSL *ssl, size_t *out_len) {
++  if (out_len != NULL) {
++    *out_len = 0;
++  }
++
++  const SSL_CLIENT_HELLO *client_hello = ssl_get_captured_client_hello(ssl);
++  if (client_hello == NULL || client_hello->random == NULL) {
++    return NULL;
++  }
++
++  if (out_len != NULL) {
++    *out_len = client_hello->random_len;
++  }
++
++  return client_hello->random;
++}
++
++
++const uint8_t *SSL_client_hello_get_session_id(const SSL *ssl,
++                                               size_t *out_len) {
++  if (out_len != NULL) {
++    *out_len = 0;
++  }
++
++  const SSL_CLIENT_HELLO *client_hello = ssl_get_captured_client_hello(ssl);
++  if (client_hello == NULL || client_hello->session_id == NULL) {
++    return NULL;
++  }
++
++  if (out_len != NULL) {
++    *out_len = client_hello->session_id_len;
++  }
++
++  return client_hello->session_id;
++}
++
++
++const uint8_t *SSL_client_hello_get_cipher_suites(const SSL *ssl,
++                                                  size_t *out_len) {
++  if (out_len != NULL) {
++    *out_len = 0;
++  }
++
++  const SSL_CLIENT_HELLO *client_hello = ssl_get_captured_client_hello(ssl);
++  if (client_hello == NULL || client_hello->cipher_suites == NULL) {
++    return NULL;
++  }
++
++  if (out_len != NULL) {
++    *out_len = client_hello->cipher_suites_len;
++  }
++
++  return client_hello->cipher_suites;
++}
++
++
++const uint8_t *SSL_client_hello_get_compression_methods(const SSL *ssl,
++                                                        size_t *out_len) {
++  if (out_len != NULL) {
++    *out_len = 0;
++  }
++
++  const SSL_CLIENT_HELLO *client_hello = ssl_get_captured_client_hello(ssl);
++  if (client_hello == NULL || client_hello->compression_methods == NULL) {
++    return NULL;
++  }
++
++  if (out_len != NULL) {
++    *out_len = client_hello->compression_methods_len;
++  }
++
++  return client_hello->compression_methods;
++}
++
++
++const uint8_t *SSL_client_hello_get_extension(const SSL *ssl, uint16_t type,
++                                              size_t *out_len) {
++  if (out_len != NULL) {
++    *out_len = 0;
++  }
++
++  const SSL_CLIENT_HELLO *client_hello = ssl_get_captured_client_hello(ssl);
++  if (client_hello == NULL) {
++    return NULL;
++  }
++
++  CBS extension;
++  if (!ssl_client_hello_get_extension(client_hello, &extension, type)) {
++    return NULL;
++  }
++
++  if (out_len != NULL) {
++    *out_len = CBS_len(&extension);
++  }
++
++  return CBS_data(&extension);
++}
++
++
++int SSL_client_hello_get_extension_types(const SSL *ssl, uint16_t *out_types,
++                                         size_t max, size_t *out_num) {
++  if (out_num != NULL) {
++    *out_num = 0;
++  }
++
++  const SSL_CLIENT_HELLO *client_hello = ssl_get_captured_client_hello(ssl);
++  if (client_hello == NULL) {
++    return 0;
++  }
++
++  CBS extensions;
++  CBS_init(&extensions, client_hello->extensions,
++           client_hello->extensions_len);
++
++  size_t num = 0;
++  while (CBS_len(&extensions) != 0) {
++    uint16_t type;
++    CBS extension;
++    if (!CBS_get_u16(&extensions, &type) ||
++        !CBS_get_u16_length_prefixed(&extensions, &extension)) {
++      return 0;
++    }
++
++    if (out_types != NULL && num < max) {
++      out_types[num] = type;
++    }
++
++    num++;
++  }
++
++  if (out_num != NULL) {
++    *out_num = num;
++  }
++
++  return 1;
++}
++
++
++const uint8_t *SSL_client_hello_get_server_name(const SSL *ssl,
++                                                size_t *out_len) {
++  if (out_len != NULL) {
++    *out_len = 0;
++  }
++
++  size_t ext_len = 0;
++  const uint8_t *ext =
++      SSL_client_hello_get_extension(ssl, TLSEXT_TYPE_server_name, &ext_len);
++  if (ext == NULL) {
++    return NULL;
++  }
++
++  // The extension carries a length prefixed list of name_type/value pairs.
++  // RFC 6066 restricts the list to a single host_name entry.
++  CBS server_name_list;
++  CBS_init(&server_name_list, ext, ext_len);
++
++  uint8_t name_type;
++  CBS host_name;
++  if (!CBS_get_u8(&server_name_list, &name_type) ||
++      !CBS_get_u16_length_prefixed(&server_name_list, &host_name) ||
++      CBS_len(&server_name_list) != 0 ||
++      name_type != TLSEXT_NAMETYPE_host_name) {
++    return NULL;
++  }
++
++  if (out_len != NULL) {
++    *out_len = CBS_len(&host_name);
++  }
++
++  return CBS_data(&host_name);
++}
++
++
++const uint8_t *SSL_client_hello_get_alpn_protocols(const SSL *ssl,
++                                                   size_t *out_len) {
++  return SSL_client_hello_get_extension(
++      ssl, TLSEXT_TYPE_application_layer_protocol_negotiation, out_len);
++}
++
++
+ OPENSSL_EXPORT int SSL_get_read_traffic_secret(
+     const SSL *ssl,
+     uint8_t *secret, size_t *out_len)  {

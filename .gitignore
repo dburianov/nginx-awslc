@@ -39,3 +39,4 @@ override.tf.json
 #build
 .scannerwork
 **/*_
+gl-secret-detection-report.json

@@ -1,9 +1,9 @@
 FROM ubuntu:24.04 AS nginx_awslc_build
 LABEL maintainer="Dmytro Burianov <dmytro@burianov.net>"
 ARG TARGETARCH
-ARG GOLANG_VERSION=1.26.3
-ARG NGINX_VERSION=release-1.31.0
-ARG AWS_LC_VERSION=v1.73.0
+ARG GOLANG_VERSION=1.26.7
+ARG NGINX_VERSION=release-1.31.2
+ARG AWS_LC_VERSION=v5.16.0
 ARG MODSECURITY_VERSION=v3/master
 ARG GRPC_VERSION=v1.49.2
 ARG OTEL_CPP_VERSION=v1.8.1
@@ -32,6 +32,8 @@ RUN <<EOT
         gcc g++ libssl-dev libgd-dev libperl-dev gperf uthash-dev \
         flex bison curl libcurl4-openssl-dev pkg-config libc-ares-dev \
         libre2-dev lua-socket lua-zlib ninja-build 
+    # wget https://go.dev/dl/go$GOLANG_VERSION.linux-$TARGETARCH.tar.gz
+    # tar -C /usr/local -xzf go$GOLANG_VERSION.linux-$TARGETARCH.tar.gz
     rm -rf go$GOLANG_VERSION.linux-$TARGETARCH.tar.gz /var/lib/apt/lists/* \
            /usr/share/doc/* /usr/share/man/*
     apt-get autoremove -yqq && apt-get clean -y
@@ -57,6 +59,7 @@ RUN <<EOT
     git clone https://github.com/vozlt/nginx-module-vts.git /usr/src/nginx-module-vts
     git clone https://github.com/vozlt/nginx-module-stream-sts.git /usr/src/nginx-module-stream-sts
     git clone https://github.com/vozlt/nginx-module-sts.git /usr/src/nginx-module-sts
+    # 404 on github git clone https://github.com/kaltura/nginx-vod-module.git /usr/src/nginx-vod-module
     git clone https://github.com/arut/nginx-rtmp-module.git /usr/src/nginx-rtmp-module
     git clone https://github.com/arut/nginx-ts-module.git /usr/src/nginx-ts-module
     git clone https://github.com/yaoweibin/nginx_upstream_check_module /usr/src/nginx_upstream_check_module
@@ -76,6 +79,7 @@ RUN <<EOT
 EOT
 
 COPY ngx_http_ssl_fingerprint /usr/src/ngx_http_ssl_fingerprint
+COPY patches /usr/src/patches
 
 RUN <<EOT
     cd /usr/src/luajit-2.0
@@ -108,6 +112,12 @@ EOT
 
 RUN <<EOT
     cd /usr/src/aws-lc
+    # Stock AWS-LC exposes no way to read the values a client *offered* in its
+    # ClientHello (cipher list, extension list, curves, point formats, ALPN),
+    # only what was eventually negotiated.  JA3/JA4 fingerprinting requires the
+    # offered values, so apply the component-export patch before building.
+    git apply --verbose /usr/src/patches/aws-lc-client-hello-components.patch \
+        || patch -p1 < /usr/src/patches/aws-lc-client-hello-components.patch
     mkdir aws-lc-build && cd aws-lc-build
     cmake3 -GNinja \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo \
@@ -129,6 +139,8 @@ RUN <<EOT
     cd /usr/src/nginx
     echo "Applying patches check_1.30.4+.patch"
     patch -p1 < /usr/src/nginx_upstream_check_module/check_1.30.4+.patch
+    # echo "Applying patches proxy_connect_rewrite_102101.patch"
+    # patch -p1 < /usr/src/ngx_http_proxy_connect_module/patch/proxy_connect_rewrite_102101.patch
     echo "Applying patches nginx-1.31.4-resolver_conf_parsing.patch"
     patch -p1 < /usr/src/nginx/nginx-1.31.4-resolver_conf_parsing.patch
     echo "Applying patches nginx-1.31.4-reuseport_close_unused_fds.patch"
@@ -226,6 +238,7 @@ RUN <<EOT
     cp -rf /usr/src/lua-resty-lrucache/lib/* /usr/local/share/lua/5.1/
 EOT
 # --add-module=/usr/src/ngx_http_proxy_connect_module \
+# 404 on github        --add-module=/usr/src/nginx-vod-module \
 
 RUN /usr/local/nginx/sbin/nginx -V
 
