@@ -1,0 +1,25 @@
+# GitHub repository metadata
+#
+# Paste the description below into Settings -> General -> Description.
+# GitHub caps it at 350 characters; this one is well under.
+
+Nginx built against AWS-LC with HTTP/3 (QUIC), ModSecurity WAF, Lua, and JA3/JA4 TLS client fingerprinting. Multi-arch (amd64/arm64) images published to Docker Hub and GHCR.
+
+# ---------------------------------------------------------------------------
+# Suggested topics (Settings -> General -> Topics), in priority order:
+#
+# nginx
+# aws-lc
+# http3
+# quic
+# ja3
+# ja4
+# tls-fingerprinting
+# modsecurity
+# waf
+# lua
+# docker
+# multi-arch
+# brotli
+# geoip
+# ---------------------------------------------------------------------------

@@ -2,8 +2,14 @@ FROM ubuntu:24.04 AS nginx_awslc_build
 LABEL maintainer="Dmytro Burianov <dmytro@burianov.net>"
 ARG TARGETARCH
 ARG GOLANG_VERSION=1.26.7
-ARG NGINX_VERSION=release-1.31.2
+ARG NGINX_VERSION=release-1.31.11
 ARG AWS_LC_VERSION=v5.16.0
+# Revision of the openresty nginx patch set.  This deliberately lags
+# NGINX_VERSION: openresty only publishes patches/nginx/<ver>/ for releases it
+# has actually shipped, and the newest such directory trails the nginx tags.
+# Check https://github.com/openresty/openresty/tree/master/patches/nginx
+# before bumping - see docs/RELEASE.md.
+ARG NGINX_PATCHES_VERSION=1.31.4
 ARG MODSECURITY_VERSION=v3/master
 ARG GRPC_VERSION=v1.49.2
 ARG OTEL_CPP_VERSION=v1.8.1
@@ -12,6 +18,7 @@ ARG OTEL_CONTRIB_VERSION=37e4466d882cbddff6f607a20fe327060de76166
 ENV DEBIAN_FRONTEND=noninteractive \
     GOLANG_VERSION=$GOLANG_VERSION \
     NGINX_VERSION=$NGINX_VERSION \
+    NGINX_PATCHES_VERSION=$NGINX_PATCHES_VERSION \
     AWS_LC_VERSION=$AWS_LC_VERSION \
     MODSECURITY_VERSION=$MODSECURITY_VERSION \
     GRPC_VERSION=$GRPC_VERSION \
@@ -119,7 +126,7 @@ RUN <<EOT
     git apply --verbose /usr/src/patches/aws-lc-client-hello-components.patch \
         || patch -p1 < /usr/src/patches/aws-lc-client-hello-components.patch
     mkdir aws-lc-build && cd aws-lc-build
-    cmake3 -GNinja \
+    cmake -GNinja \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo \
         -DCMAKE_INSTALL_PREFIX=/usr/local/ssl \
         ..
@@ -130,9 +137,16 @@ RUN <<EOT
 EOT
 
 RUN <<EOT
-    curl -s -o /usr/src/nginx/nginx-1.31.4-resolver_conf_parsing.patch https://raw.githubusercontent.com/openresty/openresty/refs/heads/master/patches/nginx/1.31.4/nginx-1.31.4-resolver_conf_parsing.patch
-    curl -s -o /usr/src/nginx/nginx-1.31.4-reuseport_close_unused_fds.patch https://raw.githubusercontent.com/openresty/openresty/refs/heads/master/patches/nginx/1.31.4/nginx-1.31.4-reuseport_close_unused_fds.patch
-    curl -s -o /usr/src/nginx/nginx-1.31.4-log_escape_non_ascii.patch https://raw.githubusercontent.com/openresty/openresty/refs/heads/master/patches/nginx/1.31.4/nginx-1.31.4-log_escape_non_ascii.patch
+    set -e
+    # -f turns a missing patch into an immediate build failure.  Without it curl
+    # writes the 404 body into the output file and `patch` then fails with a
+    # misleading message several layers deeper in the build.
+    base="https://raw.githubusercontent.com/openresty/openresty/refs/heads/master/patches/nginx/${NGINX_PATCHES_VERSION}"
+    for p in resolver_conf_parsing reuseport_close_unused_fds log_escape_non_ascii; do
+        curl -fsSL \
+            -o "/usr/src/nginx/nginx-${NGINX_PATCHES_VERSION}-${p}.patch" \
+            "${base}/nginx-${NGINX_PATCHES_VERSION}-${p}.patch"
+    done
 EOT
 
 RUN <<EOT
@@ -141,12 +155,10 @@ RUN <<EOT
     patch -p1 < /usr/src/nginx_upstream_check_module/check_1.30.4+.patch
     # echo "Applying patches proxy_connect_rewrite_102101.patch"
     # patch -p1 < /usr/src/ngx_http_proxy_connect_module/patch/proxy_connect_rewrite_102101.patch
-    echo "Applying patches nginx-1.31.4-resolver_conf_parsing.patch"
-    patch -p1 < /usr/src/nginx/nginx-1.31.4-resolver_conf_parsing.patch
-    echo "Applying patches nginx-1.31.4-reuseport_close_unused_fds.patch"
-    patch -p1 < /usr/src/nginx/nginx-1.31.4-reuseport_close_unused_fds.patch
-    echo "Applying patches nginx-1.31.4-log_escape_non_ascii.patch"
-    patch -p1 < /usr/src/nginx/nginx-1.31.4-log_escape_non_ascii.patch
+    for p in resolver_conf_parsing reuseport_close_unused_fds log_escape_non_ascii; do
+        echo "Applying patches nginx-${NGINX_PATCHES_VERSION}-${p}.patch"
+        patch -p1 < "/usr/src/nginx/nginx-${NGINX_PATCHES_VERSION}-${p}.patch"
+    done
 EOT
 
 RUN <<EOT

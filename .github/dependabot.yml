@@ -1,0 +1,31 @@
+# Dependabot configuration.
+#
+# Ecosystems relevant to this repo:
+#   - github-actions: the workflows in .github/workflows/, whose refs are
+#     pinned to full commit SHAs with a trailing version comment.  Dependabot
+#     keeps both halves in sync.
+#   - docker: the base images named by Dockerfile.awslc (ubuntu:24.04 and the
+#     dburianov/{modsecurity_rules,geoip,curl,openssl} prebuilt stages).
+#
+# nginx and AWS-LC are cloned by tag during the image build and are
+# deliberately *not* managed here.  Bumping them is a manual act: it requires
+# re-checking that patches/aws-lc-client-hello-components.patch still applies
+# and that the openresty nginx patches exist for the new revision.  See
+# docs/RELEASE.md for the checklist.
+version: 2
+updates:
+    - package-ecosystem: github-actions
+      directory: /
+      schedule:
+          interval: weekly
+      open-pull-requests-limit: 5
+      commit-message:
+          prefix: ci
+
+    - package-ecosystem: docker
+      directory: /
+      schedule:
+          interval: weekly
+      open-pull-requests-limit: 5
+      commit-message:
+          prefix: build

@@ -7,10 +7,19 @@
 set -e
 
 # Default values
+#
+# NGINX_VERSION and AWS_LC_VERSION are read from versions.env so that this
+# script, the Makefile and the CI workflow cannot drift apart.  Override with
+# -N/-A or by exporting the variables.
+read_version() {
+    grep -E "^$1=" versions.env 2>/dev/null | head -n1 | cut -d= -f2- \
+        | tr -d '[:space:]'
+}
+
 REGISTRY="${REGISTRY:-dburianov}"
 IMAGE_NAME="${IMAGE_NAME:-nginx-awslc}"
-NGINX_VERSION="${NGINX_VERSION:-release-1.31.4}"
-AWS_LC_VERSION="${AWS_LC_VERSION:-v5.16.0}"
+NGINX_VERSION="${NGINX_VERSION:-$(read_version NGINX_VERSION)}"
+AWS_LC_VERSION="${AWS_LC_VERSION:-$(read_version AWS_LC_VERSION)}"
 TAG_SUFFIX="$(date +%Y%m%d%H%M)"
 PUSH="false"
 DOCKERFILE="Dockerfile.awslc"
@@ -39,8 +48,8 @@ Commands:
 Options:
   -r, --registry <registry>      Docker registry (default: dburianov)
   -n, --name <image-name>        Image name (default: nginx-awslc)
-  -N, --nginx <version>          Nginx version (default: release-1.31.2)
-  -A, --awslc <version>          AWS-LC version (default: v5.16.0)
+  -N, --nginx <version>          Nginx version (default: from versions.env)
+  -A, --awslc <version>          AWS-LC version (default: from versions.env)
   -t, --tag <suffix>             Tag suffix (default: YYYYMMDDHHMM)
   -p, --push                     Push to registry
   -f, --dockerfile <file>        Dockerfile path (default: Dockerfile.awslc)
@@ -49,14 +58,13 @@ Options:
 
 Examples:
   $0 build                              # Build latest version
-  $0 push --nginx release-1.29.5 \      # Build and push specific versions
-       --awslc v1.67.0
+  $0 push --nginx release-1.31.9 \      # Build and push specific versions
+       --awslc v5.15.0
   $0 local --registry myregistry        # Local build with custom registry
   $0 build -r dburianov -n test-image   # Custom image name
 
-Version Combinations:
-  Nginx 1.31.10 + AWS-LC v5.15.0
-  Nginx 1.31.10 + AWS-LC v5.16.0 (default)
+Versions:
+  Read from versions.env at build time.  Override with -N and -A.
 
 NOTE: AWS-LC v5.x is required.  The JA3/JA4 fingerprint module depends on
       patches/aws-lc-client-hello-components.patch, which exports the
@@ -113,7 +121,7 @@ do_build() {
 # Local build function
 do_local_build() {
     log_info "Building nginx-awslc for local use..."
-
+    
     docker build \
         --tag "${IMAGE_NAME}_build" \
         --progress plain \
@@ -124,13 +132,15 @@ do_local_build() {
 
 # Show versions
 show_versions() {
-    echo -e "${GREEN}Available version combinations:${NC}"
+    echo -e "${GREEN}Pinned versions (versions.env):${NC}"
     echo ""
-    echo "  Nginx 1.29.5 + AWS-LC v1.67.0"
-    echo "  Nginx 1.29.8 + AWS-LC v1.71.0"
-    echo "  Nginx 1.31.0 + AWS-LC v1.73.0"
-    echo "  Nginx 1.31.1 + AWS-LC v1.73.0"
-    echo "  Nginx 1.31.2 + AWS-LC v1.73.0 (default)"
+    grep -E '^[A-Z_]+=' versions.env 2>/dev/null | sed 's/^/  /' \
+        || echo "  (versions.env not found - run from the repository root)"
+    echo ""
+    echo "NOTE: AWS-LC v5.x is required.  The JA3/JA4 fingerprint module depends on"
+    echo "      patches/aws-lc-client-hello-components.patch, which exports the"
+    echo "      ClientHello components.  That patch does not apply to the older"
+    echo "      v1.x releases (they have no ssl/libssl.txt symbol registry)."
 }
 
 # Parse command line arguments
@@ -190,6 +200,12 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ -z "$NGINX_VERSION" || -z "$AWS_LC_VERSION" ]]; then
+    log_error "Could not resolve NGINX_VERSION / AWS_LC_VERSION from versions.env."
+    echo "Run from the repository root, or pass -N and -A explicitly." >&2
+    exit 1
+fi
 
 # Execute command
 case $COMMAND in

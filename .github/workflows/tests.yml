@@ -1,0 +1,153 @@
+# Checks for the JA3/JA4 fingerprint library and the build tooling.
+#
+# ngx_ssl_fingerprint.c is deliberately free of any nginx dependency, so its
+# unit tests run against a bare libcrypto without configuring or building
+# nginx.  That keeps this workflow fast enough to run on every push while still
+# validating the spec-sensitive ClientHello arithmetic.
+#
+# Action refs are pinned to full commit SHAs.  Bumping one means resolving the
+# new SHA with
+#
+#     git ls-remote https://github.com/<owner>/<repo> 'refs/tags/v*'
+#
+# and keeping the trailing version comment in sync.  Dependabot does both -
+# see .github/dependabot.yml.
+name: tests
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+defaults:
+    run:
+        shell: bash
+
+jobs:
+    fingerprint:
+        name: JA3/JA4 fingerprint library
+        runs-on: ubuntu-latest
+
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+            - name: Install libcrypto headers
+              run: |
+                  set -euo pipefail
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends libssl-dev
+
+            # The reference JA3 vectors from salesforce/ja3 and the pinned JA4
+            # fixture are asserted inside the test binary, so a green run here
+            # means the fingerprints still match the published spec.
+            - name: Build and run
+              working-directory: ngx_http_ssl_fingerprint
+              run: |
+                  set -euo pipefail
+                  cc -I. -o "$RUNNER_TEMP/test_fingerprint" \
+                      test_fingerprint.c ngx_ssl_fingerprint.c -lcrypto
+                  "$RUNNER_TEMP/test_fingerprint"
+
+            # The library is arithmetic over a byte buffer, so a clean
+            # -Wextra/-Werror build is a meaningful signal rather than a formality.
+            - name: Build with -Wall -Wextra -Werror and run
+              working-directory: ngx_http_ssl_fingerprint
+              run: |
+                  set -euo pipefail
+                  cc -I. -Wall -Wextra -Werror \
+                      -o "$RUNNER_TEMP/test_fingerprint_werror" \
+                      test_fingerprint.c ngx_ssl_fingerprint.c -lcrypto
+                  "$RUNNER_TEMP/test_fingerprint_werror"
+
+            - name: Build with AddressSanitizer + UndefinedBehaviorSanitizer and run
+              working-directory: ngx_http_ssl_fingerprint
+              run: |
+                  set -euo pipefail
+                  cc -I. -g -O1 -fno-omit-frame-pointer \
+                      -fsanitize=address,undefined \
+                      -o "$RUNNER_TEMP/test_fingerprint_san" \
+                      test_fingerprint.c ngx_ssl_fingerprint.c -lcrypto
+                  export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
+                  "$RUNNER_TEMP/test_fingerprint_san"
+
+    shell:
+        name: Shell scripts
+        runs-on: ubuntu-latest
+
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+            # Syntax is the hard gate here: both scripts are part of the image
+            # build and a parse error would only surface halfway through a
+            # multi-arch build.
+            - name: bash -n
+              run: |
+                  set -uo pipefail
+                  rc=0
+                  for f in build-awslc.sh docker-entrypoint.sh; do
+                      printf '== %s\n' "$f"
+                      bash -n "$f" || rc=1
+                  done
+                  exit "$rc"
+
+            # build-awslc.sh is part of the image build, so it is gated on
+            # shellcheck *errors* (warnings are reported but tolerated).
+            # docker-entrypoint.sh predates the current lint baseline and is
+            # reported only - cleaning it up is tracked in docs/REVIEW.md.
+            - name: shellcheck
+              run: |
+                  set -euo pipefail
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends shellcheck
+                  shellcheck --version
+
+                  printf '\n== build-awslc.sh (gated)\n'
+                  shellcheck --severity=error build-awslc.sh
+
+                  printf '\n== docker-entrypoint.sh (advisory)\n'
+                  shellcheck --severity=error docker-entrypoint.sh \
+                      || echo "::warning::docker-entrypoint.sh has pre-existing shellcheck errors"
+
+    dockerfile:
+        name: Dockerfile lint
+        runs-on: ubuntu-latest
+
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+            # Advisory.  Dockerfile.awslc carries a number of accepted
+            # violations (unpinned apt installs, heredoc RUNs, untagged base
+            # images) that are tracked in docs/REVIEW.md rather than fixed
+            # inline.  failure-tolerance keeps the report visible in the job
+            # summary without blocking merges on pre-existing noise.
+            - name: hadolint
+              uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+              with:
+                  dockerfile: Dockerfile.awslc
+                  failure-tolerance: true
+
+    yaml:
+        name: Workflow YAML lint
+        runs-on: ubuntu-latest
+
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+            # "relaxed" downgrades line length and indentation to warnings, so
+            # this fails on genuine YAML errors only - cheap insurance against
+            # a typo that silently disables a workflow.
+            - name: yamllint
+              run: |
+                  set -euo pipefail
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends yamllint
+                  yamllint --version
+                  yamllint -d relaxed .github/workflows

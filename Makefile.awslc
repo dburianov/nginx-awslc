@@ -3,11 +3,15 @@
 
 SHELL := /bin/bash
 
-# Default values
+# Default values.
+#
+# NGINX_VERSION and AWS_LC_VERSION are read from versions.env instead of being
+# hardcoded, so that `make`, build-awslc.sh and the CI workflow cannot drift
+# apart.  Override on the command line to build something else.
 REGISTRY ?= dburianov
 IMAGE_NAME ?= nginx-awslc
-NGINX_VERSION ?= release-1.31.2
-AWS_LC_VERSION ?= v5.16.0
+NGINX_VERSION ?= $(shell grep -E '^NGINX_VERSION=' versions.env | cut -d= -f2)
+AWS_LC_VERSION ?= $(shell grep -E '^AWS_LC_VERSION=' versions.env | cut -d= -f2)
 TAG_SUFFIX ?= $(shell date +%Y%m%d%H%M)
 PUSH ?= false
 
@@ -31,15 +35,15 @@ help:
 	@echo "Options:"
 	@echo "  REGISTRY=<registry>       Docker registry (default: dburianov)"
 	@echo "  IMAGE_NAME=<name>         Image name (default: nginx-awslc)"
-	@echo "  NGINX_VERSION=<version>   Nginx version (default: release-1.31.2)"
-	@echo "  AWS_LC_VERSION=<ver>      AWS-LC version (default: v5.16.0)"
+	@echo "  NGINX_VERSION=<version>   Nginx version (default: from versions.env)"
+	@echo "  AWS_LC_VERSION=<ver>      AWS-LC version (default: from versions.env)"
 	@echo "  TAG_SUFFIX=<suffix>       Tag suffix (default: YYYYMMDDHHMM)"
 	@echo "  PUSH=<true|false>         Push to registry (default: false)"
 	@echo ""
 	@echo "Examples:"
 	@echo "  make build"
 	@echo "  make push REGISTRY=myregistry IMAGE_NAME=test-nginx"
-	@echo "  make build NGINX_VERSION=release-1.29.5 AWS_LC_VERSION=v1.67.0"
+	@echo "  make build NGINX_VERSION=release-1.31.9 AWS_LC_VERSION=v5.15.0"
 
 build:
 	@echo -e "${GREEN}Building nginx-awslc Docker image...${NC}"
@@ -51,6 +55,8 @@ build:
 	@echo ""
 	docker buildx build \
 		--platform linux/amd64,linux/arm64 \
+		--build-arg NGINX_VERSION=$(NGINX_VERSION) \
+		--build-arg AWS_LC_VERSION=$(AWS_LC_VERSION) \
 		--tag $(REGISTRY)/$(IMAGE_NAME):latest \
 		--tag $(REGISTRY)/$(IMAGE_NAME):$(TAG_SUFFIX) \
 		--tag $(REGISTRY)/$(IMAGE_NAME):$(NGINX_VERSION)-$(AWS_LC_VERSION) \
@@ -71,9 +77,8 @@ push: build
 	@echo -e "${GREEN}Build completed with push enabled.${NC}"
 
 versions:
-	@echo "Available version combinations:"
-	@echo "  Nginx 1.31.10 + AWS-LC v5.15.0"
-	@echo "  Nginx 1.31.10 + AWS-LC v5.16.0 (default)"
+	@echo "Pinned versions (versions.env):"
+	@grep -E '^[A-Z_]+=' versions.env | sed 's/^/  /'
 	@echo ""
 	@echo "NOTE: AWS-LC v5.x is required.  The JA3/JA4 fingerprint module depends on"
 	@echo "      patches/aws-lc-client-hello-components.patch, which exports the"

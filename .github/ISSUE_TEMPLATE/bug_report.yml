@@ -1,0 +1,99 @@
+name: Bug report
+description: Something is not working as documented
+title: "[bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug.
+
+        **Do not paste private keys, certificates or full TLS handshakes
+        containing key material into this form.** Mask anything sensitive
+        before attaching.
+
+        Before opening: if your report is about `$ssl_ja3` / `$ssl_ja4`
+        not matching a published value, that is a **known limitation**, not a
+        bug — see
+        [the limitations section](https://github.com/dburianov/nginx-awslc/blob/main/docs/SSL-FINGERPRINT.md#current-limitations).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      placeholder: |
+        1. docker run -d -p 443:443 ... dburianov/nginx-awslc:latest
+        2. curl -vk https://localhost/
+        3. Observe ...
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - Docker image / Dockerfile.awslc
+        - build-awslc.sh or Makefile.awslc
+        - nginx configure flags
+        - AWS-LC build or ClientHello patch
+        - JA3/JA4 fingerprint module
+        - docker-entrypoint.sh
+        - conf/ (nginx configuration)
+        - CI workflows
+        - documentation
+        - other / not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: arch
+    attributes:
+      label: Architecture
+      description: Which platform variant showed the problem?
+      options:
+        - linux/amd64
+        - linux/arm64
+        - both
+        - not sure
+    validations:
+      required: true
+  - type: input
+    id: image-tag
+    attributes:
+      label: Image tag
+      description: The tag you pulled, e.g. `latest` or `release-1.31.11-v5.16.0`.
+      placeholder: "latest"
+    validations:
+      required: true
+  - type: textarea
+    id: nginx-v
+    attributes:
+      label: nginx -V output
+      description: Run `docker run --rm --entrypoint="" <image> nginx -V`.
+      placeholder: "nginx version: nginx/1.31.11 ..."
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / output
+      description: Paste output with any key material already masked.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: acknowledgements
+    attributes:
+      label: Acknowledgements
+      options:
+        - label: I have read the documentation and this is not a known limitation.
+          required: true
+        - label: I have not included private keys or certificate material above.
+          required: true
