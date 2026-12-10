@@ -25,14 +25,19 @@ ENV DEBIAN_FRONTEND=noninteractive \
     OTEL_CPP_VERSION=$OTEL_CPP_VERSION \
     OTEL_CONTRIB_VERSION=$OTEL_CONTRIB_VERSION
 
+# NOTE: Ubuntu 26.04 dropped the PCRE1 packages (libpcre3, libpcre3-dev), so
+# nginx is built against PCRE2 (the --without-pcre2 flag was removed from the
+# configure step below).  The transitional names libxslt-dev and libpam-dev
+# are gone as well - libxslt1-dev and libpam0g-dev are the real packages and
+# are what --with-http_xslt_module / PAM consumers need.
 RUN <<EOT
     set -e
     apt -yqq update && apt -yqq upgrade
     apt install -y --no-install-recommends --no-install-suggests \
         git unzip libxml2-dev libbz2-dev libmcrypt-dev libmhash2 \
-        libmhash-dev libpcre3 libpcre3-dev libpcre2-dev libpcre2-8-0 \
-        make build-essential libxslt-dev libxslt1-dev libgeoip-dev \
-        libpam-dev libgoogle-perftools-dev lua5.1 liblua5.1-0 \
+        libmhash-dev libpcre2-dev libpcre2-8-0 \
+        make build-essential libxslt1-dev libgeoip-dev \
+        libpam0g-dev libgoogle-perftools-dev lua5.1 liblua5.1-0 \
         liblua5.1-0-dev checkinstall wget mercurial meld \
         autoconf automake cmake libtool texinfo zlib1g-dev pkgconf \
         libyajl-dev liblmdb-dev gettext gnupg2 python3 jq ca-certificates \
@@ -193,7 +198,6 @@ RUN <<EOT
         --with-google_perftools_module \
         --with-debug \
         --with-pcre-jit \
-        --without-pcre2 \
         --with-ipv6 \
         --with-http_stub_status_module \
         --with-http_realip_module \
