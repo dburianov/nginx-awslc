@@ -125,13 +125,13 @@ jobs:
             # Advisory.  Dockerfile.awslc carries a number of accepted
             # violations (unpinned apt installs, heredoc RUNs, untagged base
             # images) that are tracked in docs/REVIEW.md rather than fixed
-            # inline.  failure-tolerance keeps the report visible in the job
-            # summary without blocking merges on pre-existing noise.
+            # inline.  failure-threshold: error keeps the full report visible
+            # in the job log while only failing the step on hard errors.
             - name: hadolint
               uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
               with:
                   dockerfile: Dockerfile.awslc
-                  failure-tolerance: true
+                  failure-threshold: error
 
     yaml:
         name: Workflow YAML lint
