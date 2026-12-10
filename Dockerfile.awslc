@@ -39,10 +39,7 @@ RUN <<EOT
         gcc g++ libssl-dev libgd-dev libperl-dev gperf uthash-dev \
         flex bison curl libcurl4-openssl-dev pkg-config libc-ares-dev \
         libre2-dev lua-socket lua-zlib ninja-build 
-    # wget https://go.dev/dl/go$GOLANG_VERSION.linux-$TARGETARCH.tar.gz
-    # tar -C /usr/local -xzf go$GOLANG_VERSION.linux-$TARGETARCH.tar.gz
-    rm -rf go$GOLANG_VERSION.linux-$TARGETARCH.tar.gz /var/lib/apt/lists/* \
-           /usr/share/doc/* /usr/share/man/*
+    rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*
     apt-get autoremove -yqq && apt-get clean -y
 EOT
 
@@ -249,8 +246,6 @@ RUN <<EOT
     cp -rf /usr/src/lua-resty-core/lib/* /usr/local/share/lua/5.1/
     cp -rf /usr/src/lua-resty-lrucache/lib/* /usr/local/share/lua/5.1/
 EOT
-# --add-module=/usr/src/ngx_http_proxy_connect_module \
-# 404 on github        --add-module=/usr/src/nginx-vod-module \
 
 RUN /usr/local/nginx/sbin/nginx -V
 
