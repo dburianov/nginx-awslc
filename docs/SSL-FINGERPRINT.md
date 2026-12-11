@@ -117,7 +117,10 @@ git apply --verbose /usr/src/patches/aws-lc-client-hello-components.patch \
 cmake -GNinja \
     -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     -DCMAKE_INSTALL_PREFIX=/usr/local/ssl \
+    -DBUILD_TESTING=OFF \
+    -DDISABLE_GO=ON \
     ..
+ninja && ninja install
 ```
 
 The patch relies on AWS-LC's `ssl/libssl.txt` symbol registry, which only

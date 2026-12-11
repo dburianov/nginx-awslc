@@ -12,8 +12,10 @@ Everything needed to produce nginx. In order:
 
 1. **Base packages.** Ubuntu 24.04 with the compiler toolchain, PCRE, XSLT,
    GeoIP, Lua 5.1, and the libraries the third-party modules need.
-2. **Go toolchain.** Pulled from go.dev into `/usr/local/go`. Deleted again in
-   the final stage — it is only needed to build something along the way.
+2. **No Go toolchain.** AWS-LC is configured with `-DDISABLE_GO=ON` and
+   compiles from the pre-generated sources under `generated-src/`, so nothing
+   in the build needs Go anymore (it used to be pulled from go.dev purely for
+   AWS-LC's code generation).
 3. **Source clones.** ~25 repositories into `/usr/src/`. Only nginx, AWS-LC and
    ModSecurity are cloned at a ref; the rest track their default branches (see
    [REVIEW.md](REVIEW.md), item 2).
@@ -22,14 +24,20 @@ Everything needed to produce nginx. In order:
 6. **ModSecurity**, with submodules, built and installed.
 7. **libmaxminddb**, via CMake.
 8. **njs**, built and installed to `/usr/local/bin`.
-9. **AWS-LC.** The ClientHello patch is applied here, then CMake + Ninja,
-   installed to `/usr/local/ssl`. This is the stage that `cmake3` used to break.
+9. **AWS-LC.** The ClientHello patch is applied here, then CMake + Ninja
+   (`-DBUILD_TESTING=OFF -DDISABLE_GO=ON`), installed to `/usr/local/ssl`.
+   The install is static-only (CMake default), so nginx links `libssl.a` /
+   `libcrypto.a` into its binary and carries no runtime OpenSSL dependency.
+   This is the stage that `cmake3` — and later a `ninja-build` invocation,
+   which is not a real binary name — used to break, the latter *silently*
+   because the RUN block had no `set -e`.
 10. **openresty nginx patches**, fetched and applied.
 11. **nginx**, configured with ~30 `--with-*` flags and ~20 `--add-module`
     flags, then built and installed to `/usr/local/nginx`.
 12. **Runtime library collection.** `ldd` output is copied into
-    `/usr/local/nginx/lib/`, shared libraries are stripped, and the Go
-    toolchain plus ModSecurity headers are removed.
+    `/usr/local/nginx/lib/`, shared libraries are stripped, and the
+    ModSecurity headers plus build leftovers are removed. (nginx's TLS stack
+    is static, so no ssl/crypto libraries are collected — there are none.)
 
 `RUN /usr/local/nginx/sbin/nginx -V` at the end is a deliberate tripwire: if
 the build produced a binary that will not run, the build fails here rather than
@@ -37,7 +45,7 @@ in the runtime stage.
 
 ### `nginx-release`
 
-A fresh Ubuntu 24.04. `/usr/local` is copied wholesale from the build stage,
+A fresh Ubuntu 26.04. `/usr/local` is copied wholesale from the build stage,
 plus four helper stages:
 
 | Stage | Provides |
@@ -48,9 +56,13 @@ plus four helper stages:
 | `dburianov/openssl` | `/usr/local/ssl/` — note this *replaces* the AWS-LC install |
 
 That last row is worth understanding: the runtime stage takes `/usr/local/ssl`
-from `dburianov/openssl`, not from the AWS-LC build stage. nginx itself is
-statically linked against the AWS-LC headers it was compiled with, but the
-`openssl` binary and `openssl.cnf` on `PATH` come from the helper image.
+from `dburianov/openssl`, not from the AWS-LC build stage. nginx itself links
+AWS-LC *statically* — `libssl.a` / `libcrypto.a` are baked into the binary and
+the dead archives are deleted from the runtime image — so nginx has no OpenSSL
+shared-library dependency at all, and the `OPENSSL_x.y.z not found` class of
+failure (compile-time OpenSSL vs. runtime OpenSSL drift) is impossible by
+construction. The `openssl` CLI, `openssl.cnf` and the helper's `lib64`
+libraries (used by the curl helper) come from the helper image.
 
 Configuration under `conf/` is copied to both `/usr/local/nginx/conf.docker`
 (the template) and `/usr/local/nginx/conf` (the live copy).

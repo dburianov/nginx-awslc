@@ -1,7 +1,6 @@
 FROM ubuntu:26.04 AS nginx_awslc_build
 LABEL maintainer="Dmytro Burianov <dmytro@burianov.net>"
 ARG TARGETARCH
-ARG GOLANG_VERSION=1.26.7
 ARG NGINX_VERSION=release-1.31.11
 ARG AWS_LC_VERSION=v5.16.0
 # Revision of the openresty nginx patch set.  This deliberately lags
@@ -16,7 +15,6 @@ ARG OTEL_CPP_VERSION=v1.8.1
 ARG OTEL_CONTRIB_VERSION=37e4466d882cbddff6f607a20fe327060de76166
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    GOLANG_VERSION=$GOLANG_VERSION \
     NGINX_VERSION=$NGINX_VERSION \
     NGINX_PATCHES_VERSION=$NGINX_PATCHES_VERSION \
     AWS_LC_VERSION=$AWS_LC_VERSION \
@@ -48,11 +46,8 @@ RUN <<EOT
     apt-get autoremove -yqq && apt-get clean -y
 EOT
 
-RUN <<EOT
-    wget https://go.dev/dl/go$GOLANG_VERSION.linux-$TARGETARCH.tar.gz
-    tar -C /usr/local -xzf go$GOLANG_VERSION.linux-$TARGETARCH.tar.gz
-    rm -rf go$GOLANG_VERSION.linux-$TARGETARCH.tar.gz
-EOT
+# No Go toolchain here anymore: AWS-LC is built with -DDISABLE_GO=ON and uses
+# the pre-generated sources under generated-src/ (see the AWS-LC build step).
 
 RUN <<EOT
     git clone https://github.com/simpl/ngx_devel_kit.git /usr/src/ngx_devel_kit
@@ -120,6 +115,7 @@ RUN <<EOT
 EOT
 
 RUN <<EOT
+    set -e
     cd /usr/src/aws-lc
     # Stock AWS-LC exposes no way to read the values a client *offered* in its
     # ClientHello (cipher list, extension list, curves, point formats, ALPN),
@@ -128,14 +124,23 @@ RUN <<EOT
     git apply --verbose /usr/src/patches/aws-lc-client-hello-components.patch \
         || patch -p1 < /usr/src/patches/aws-lc-client-hello-components.patch
     mkdir aws-lc-build && cd aws-lc-build
+    # Static-only install (CMake default: BUILD_SHARED_LIBS stays OFF).  nginx
+    # links libssl.a/libcrypto.a straight into its binary and ends up with NO
+    # runtime OpenSSL dependency, so the TLS stack can never drift out of sync
+    # with whatever /usr/local/ssl the runtime stage ends up shipping (this is
+    # what caused "version OPENSSL_3.5.0 not found" when this build used
+    # to fail silently and nginx fell back to the system OpenSSL .so).
+    # DISABLE_GO=ON makes CMake use the pre-generated sources under
+    # generated-src/, so the Go toolchain is not needed anymore.
     cmake -GNinja \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo \
         -DCMAKE_INSTALL_PREFIX=/usr/local/ssl \
+        -DBUILD_TESTING=OFF \
+        -DDISABLE_GO=ON \
         ..
-    ninja-build && ninja-build install
-    echo "/usr/local/ssl/lib" > /etc/ld.so.conf.d/awslc.conf
-    echo "/usr/local/ssl/lib64" >> /etc/ld.so.conf.d/awslc.conf
-    ldconfig -v
+    # NOTE: the apt package is called ninja-build but the binary is `ninja`;
+    # calling `ninja-build` exits 127 (command not found).
+    ninja && ninja install
 EOT
 
 RUN <<EOT
@@ -244,7 +249,7 @@ RUN <<EOT
         --add-module=/usr/src/redis2-nginx-module \
         --add-module=/usr/src/ngx_http_ssl_fingerprint \
         --with-cc-opt="-I/usr/local/ssl/include -O3" \
-        --with-ld-opt="-L/usr/local/ssl/lib -L/usr/local/ssl/lib64" \
+        --with-ld-opt="-L/usr/local/ssl/lib" \
         --build=awslc
     make -j $(nproc) && make install
     cp -rf /usr/src/lua-resty-core/lib/* /usr/local/share/lua/5.1/
@@ -265,7 +270,7 @@ RUN <<EOT
         /usr/local/lib/*.so* \
         /usr/local/nginx/sbin/* \
         /usr/local/bin/*
-    rm -rf /usr/local/go /usr/local/modsecurity/lib /usr/local/modsecurity/include /usr/local/nginx/conf/*.default
+    rm -rf /usr/local/modsecurity/lib /usr/local/modsecurity/include /usr/local/nginx/conf/*.default
 EOT
 
 #######
@@ -310,6 +315,7 @@ COPY conf /usr/local/nginx/conf.docker
 COPY lua /usr/local/nginx/lua.docker
 COPY ssl.dh /usr/local/nginx/conf.docker/ssl.dh
 RUN <<EOT
+    set -e
     echo "Configuring libs and copy default configs"
     echo "/usr/local/nginx/lib/" > /etc/ld.so.conf.d/nginx.conf
     #    echo "/usr/local/curl/lib" > /etc/ld.so.conf.d/curl.conf
@@ -317,9 +323,20 @@ RUN <<EOT
     echo "/usr/local/ssl/lib" >> /etc/ld.so.conf.d/openssl.conf
     ldconfig -v
     cp -rf /usr/local/nginx/conf.docker/* /usr/local/nginx/conf/
-    rm -rf /usr/bin/c_rehash /usr/bin/openssl /usr/local/ssl/share/*
+    # The runtime /usr/local/ssl comes from the dburianov/openssl stage (CLI,
+    # openssl.cnf and the lib64 libs the curl helper needs).  Drop the distro
+    # CLI stubs, the helper's stale share/ tree and the AWS-LC static archives
+    # copied over from the build stage - nginx links AWS-LC statically, so the
+    # .a files are dead weight (~tens of MB) at runtime.
+    rm -rf /usr/bin/c_rehash /usr/bin/openssl /usr/local/ssl/share/* \
+           /usr/local/ssl/lib/*.a
     chmod +x /docker-entrypoint.sh
-    cp /etc/ssl/openssl.cnf /usr/local/ssl/openssl.cnf
+    # Refresh the TLS config from the base system *if* one exists.  A bare
+    # ubuntu base has no /etc/ssl/openssl.cnf and the helper stage already
+    # ships /usr/local/ssl/openssl.cnf, so this must not fail the build.
+    if [ -f /etc/ssl/openssl.cnf ]; then
+        cp /etc/ssl/openssl.cnf /usr/local/ssl/openssl.cnf
+    fi
     cp -f /usr/local/nginx/conf.docker/conf.d.inc/ocsp.conf.quictls.inc /usr/local/nginx/conf.docker/conf.d.inc/ocsp.conf.inc
 EOT
 
