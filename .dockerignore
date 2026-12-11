@@ -1,0 +1,31 @@
+# Build-context filter for Dockerfile.awslc.
+#
+# Whitelist strategy: the build stage COPYs only a handful of paths
+# (ngx_http_ssl_fingerprint/, patches/, docker-entrypoint.sh, conf/, lua/,
+# ssl.dh/), so everything else is excluded from the context.  This keeps the
+# context small (no .git, no logs/, no stray copies) and guarantees that a
+# file which is not needed by the image can never leak into it by accident.
+#
+# If you add a new COPY to Dockerfile.awslc, add the source path below too.
+
+# Exclude everything...
+**
+
+# ...then re-include exactly what the Dockerfile consumes.
+!docker-entrypoint.sh
+!versions.env
+!conf/**
+!lua/**
+!patches/**
+!ssl.dh/**
+!ngx_http_ssl_fingerprint/**
+
+# Local backup/editing copies inside conf/ are not part of the image.
+conf/*copy*
+conf/*.bak
+conf/*.orig
+
+# Test/editor droppings that may sit inside an otherwise whitelisted tree.
+**/*.swp
+**/*~
+.DS_Store
