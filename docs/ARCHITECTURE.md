@@ -20,6 +20,11 @@ Everything needed to produce nginx. In order:
    ModSecurity are cloned at a ref; the rest track their default branches (see
    [REVIEW.md](REVIEW.md), item 2).
 4. **Local sources copied in.** `ngx_http_ssl_fingerprint/` and `patches/`.
+   `patches/lua-nginx-module-awslc-early-export-guard.patch` is applied right
+   after: lua-nginx-module master guards the early-exported-keying-material
+   path with `OPENSSL_IS_BORINGSSL` only, and AWS-LC — which defines
+   `OPENSSL_IS_AWSLC` and lacks `SSL_export_keying_material_early` — would
+   otherwise fail to compile.
 5. **LuaJIT**, built and installed to `/usr/local`.
 6. **ModSecurity**, with submodules, built and installed.
 7. **libmaxminddb**, via CMake.
@@ -36,33 +41,45 @@ Everything needed to produce nginx. In order:
     flags, then built and installed to `/usr/local/nginx`.
 12. **Runtime library collection.** `ldd` output is copied into
     `/usr/local/nginx/lib/`, shared libraries are stripped, and the
-    ModSecurity headers plus build leftovers are removed. (nginx's TLS stack
-    is static, so no ssl/crypto libraries are collected — there are none.)
+    ModSecurity headers plus build leftovers are removed. nginx's own TLS
+    stack is static, so the binary carries no *direct* ssl/crypto dependency
+    — but the collected closure does contain transitive `libssl.so.3` /
+    `libcrypto.so.3` (via `libmodsecurity → libcurl`, ModSecurity's
+    HTTP-client stack), and that closure is what the runtime resolves them
+    from.
 
-`RUN /usr/local/nginx/sbin/nginx -V` at the end is a deliberate tripwire: if
-the build produced a binary that will not run, the build fails here rather than
-in the runtime stage.
+The `RUN` block before collection is a deliberate tripwire: the binary must
+run, `nginx -V` must report AWS-LC, `readelf -d` must show no *direct*
+`NEEDED` on libssl/libcrypto, and `readelf -V` must show no `OPENSSL_*`
+version requirements. It inspects the binary's own dynamic section rather
+than `ldd` on purpose — the ldd closure legitimately contains the
+transitive modsecurity→curl ssl/crypto chain. Any future drift back to a
+dynamically linked system OpenSSL fails the build here instead of at
+container start (the "version OPENSSL_3.5.0 not found" bug class).
 
 ### `nginx-release`
 
 A fresh Ubuntu 26.04. `/usr/local` is copied wholesale from the build stage,
-plus four helper stages:
+plus helper stages (three active, one commented out):
 
 | Stage | Provides |
 |---|---|
 | `dburianov/modsecurity_rules` | OWASP CRS rules under `/usr/local/modsecurity` |
 | `dburianov/geoip` | GeoIP databases under `/usr/local/nginx/geoip` |
-| `dburianov/curl` | A curl built against the bundled OpenSSL, plus `httpstat.sh` |
 | `dburianov/openssl` | `/usr/local/ssl/` — note this *replaces* the AWS-LC install |
+| `dburianov/curl` *(stage commented out)* | A curl built against the bundled OpenSSL, plus `httpstat.sh` |
 
-That last row is worth understanding: the runtime stage takes `/usr/local/ssl`
-from `dburianov/openssl`, not from the AWS-LC build stage. nginx itself links
-AWS-LC *statically* — `libssl.a` / `libcrypto.a` are baked into the binary and
-the dead archives are deleted from the runtime image — so nginx has no OpenSSL
-shared-library dependency at all, and the `OPENSSL_x.y.z not found` class of
-failure (compile-time OpenSSL vs. runtime OpenSSL drift) is impossible by
-construction. The `openssl` CLI, `openssl.cnf` and the helper's `lib64`
-libraries (used by the curl helper) come from the helper image.
+That openssl row is worth understanding: the runtime stage takes
+`/usr/local/ssl` from `dburianov/openssl`, not from the AWS-LC build stage.
+nginx itself links AWS-LC *statically* — `libssl.a` / `libcrypto.a` are baked
+into the binary (the build tripwire enforces this) and the dead archives are
+deleted from the runtime image — so nginx has no OpenSSL shared-library
+dependency at all, and the `OPENSSL_x.y.z not found` class of failure
+(compile-time OpenSSL vs. runtime OpenSSL drift) is impossible by
+construction. The `openssl` CLI comes from the helper image as well — the
+entrypoint needs it to generate the self-signed cert, and the bare Ubuntu
+26.04 base ships no CLI at all — along with `openssl.cnf` and the helper's
+`lib64` libraries (only consumed once the curl helper stage is re-enabled).
 
 Configuration under `conf/` is copied to both `/usr/local/nginx/conf.docker`
 (the template) and `/usr/local/nginx/conf` (the live copy).

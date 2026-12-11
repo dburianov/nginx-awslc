@@ -67,9 +67,9 @@ onwards — it does not apply to the v1.x releases.
   [`Dockerfile.awslc`](Dockerfile.awslc)
 - Multi-stage build; the runtime stage ships only what nginx needs
 
-Four prebuilt helper stages are pulled in as base images:
-`dburianov/modsecurity_rules`, `dburianov/geoip`, `dburianov/curl` and
-`dburianov/openssl`.
+Three prebuilt helper stages are pulled in as base images:
+`dburianov/modsecurity_rules`, `dburianov/geoip` and `dburianov/openssl`
+(the `dburianov/curl` stage is present in the Dockerfile but commented out).
 
 ## TLS fingerprinting (JA3 / JA4)
 
@@ -167,6 +167,10 @@ changes to the build inputs, weekly on a schedule, and on demand via
 `workflow_dispatch`.
 
 ## License
+
+The repository itself is licensed under the [BSD 2-Clause License](LICENSE),
+matching the `org.opencontainers.image.licenses` label applied to the built
+image. Bundled components keep their own licenses:
 
 - nginx — BSD-2-Clause
 - AWS-LC — Apache-2.0 / ISC

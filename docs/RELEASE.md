@@ -60,14 +60,20 @@ To ship a new version:
        | grep -o '"name": "[0-9.]*"' | sort -V | tail
    ```
 
-4. Verify the AWS-LC patch still applies. This is the step most likely to
-   fail, because `patches/aws-lc-client-hello-components.patch` edits AWS-LC
-   internals and a minor release can move them:
+4. Verify the local patches still apply. These are the steps most likely to
+   fail: `patches/aws-lc-client-hello-components.patch` edits AWS-LC internals
+   and a minor release can move them, and
+   `patches/lua-nginx-module-awslc-early-export-guard.patch` edits
+   lua-nginx-module master (the module tracks its default branch), so it breaks
+   whenever upstream touches that guard:
 
    ```bash
    git clone --depth 1 -b "$AWS_LC_VERSION" https://github.com/aws/aws-lc.git /tmp/aws-lc
    cd /tmp/aws-lc && git apply --check \
        /path/to/repo/patches/aws-lc-client-hello-components.patch
+   git clone --depth 1 https://github.com/openresty/lua-nginx-module.git /tmp/lua-nginx-module
+   cd /tmp/lua-nginx-module && git apply --check \
+       /path/to/repo/patches/lua-nginx-module-awslc-early-export-guard.patch
    ```
 
 5. Run the local gates before pushing:

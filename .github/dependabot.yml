@@ -4,7 +4,7 @@
 #   - github-actions: the workflows in .github/workflows/, whose refs are
 #     pinned to full commit SHAs with a trailing version comment.  Dependabot
 #     keeps both halves in sync.
-#   - docker: the base images named by Dockerfile.awslc (ubuntu:24.04 and the
+#   - docker: the base images named by Dockerfile.awslc (ubuntu:26.04 and the
 #     dburianov/{modsecurity_rules,geoip,curl,openssl} prebuilt stages).
 #
 # nginx and AWS-LC are cloned by tag during the image build and are

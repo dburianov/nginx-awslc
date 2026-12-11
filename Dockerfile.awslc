@@ -30,7 +30,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # are what --with-http_xslt_module / PAM consumers need.
 RUN <<EOT
     set -e
-    apt -yqq update && apt -yqq upgrade
+    apt -yqq update
+    apt -yqq upgrade
     apt install -y --no-install-recommends --no-install-suggests \
         git unzip libxml2-dev libbz2-dev libmcrypt-dev libmhash2 \
         libmhash-dev libpcre2-dev libpcre2-8-0 \
@@ -50,6 +51,7 @@ EOT
 # the pre-generated sources under generated-src/ (see the AWS-LC build step).
 
 RUN <<EOT
+    set -e
     git clone https://github.com/simpl/ngx_devel_kit.git /usr/src/ngx_devel_kit
     git clone https://github.com/openresty/luajit2.git /usr/src/luajit-2.0
     git clone https://github.com/openresty/lua-nginx-module.git /usr/src/lua-nginx-module
@@ -77,40 +79,66 @@ RUN <<EOT
     git clone https://github.com/samizdatco/nginx-http-auth-digest.git /usr/src/nginx-http-auth-digest
     git clone https://github.com/leev/ngx_http_geoip2_module.git /usr/src/ngx_http_geoip2_module
     git clone --recursive https://github.com/maxmind/libmaxminddb /usr/src/libmaxminddb
-    git clone -b ${NGINX_VERSION} https://github.com/nginx/nginx.git /usr/src/nginx
-    git clone https://github.com/nginx/njs.git /usr/src/njs
-    git clone -b ${AWS_LC_VERSION} https://github.com/aws/aws-lc.git /usr/src/aws-lc
+    git clone --depth 1 -b ${NGINX_VERSION} https://github.com/nginx/nginx.git /usr/src/nginx
+    git clone --depth 1 https://github.com/nginx/njs.git /usr/src/njs
+    git clone --depth 1 -b ${AWS_LC_VERSION} https://github.com/aws/aws-lc.git /usr/src/aws-lc
 EOT
 
 COPY ngx_http_ssl_fingerprint /usr/src/ngx_http_ssl_fingerprint
 COPY patches /usr/src/patches
 
+# lua-nginx-module tracks its default branch, and master (since Nov 2026,
+# commit 21dd16e) guards the early-exported-keying-material path with
+# OPENSSL_IS_BORINGSSL only.  AWS-LC defines OPENSSL_IS_AWSLC instead and has
+# no SSL_export_keying_material_early at all, so the nginx build would die on
+# an implicit declaration.  Extend the guard the same way upstream does for
+# BoringSSL.  Verify it still applies after module updates - docs/RELEASE.md.
 RUN <<EOT
+    set -e
+    cd /usr/src/lua-nginx-module
+    git apply --verbose /usr/src/patches/lua-nginx-module-awslc-early-export-guard.patch \
+        || patch -p1 < /usr/src/patches/lua-nginx-module-awslc-early-export-guard.patch
+EOT
+
+RUN <<EOT
+    set -e
     cd /usr/src/luajit-2.0
-    make -j $(nproc) && make install
+    make -j $(nproc)
+    make install
     export LUAJIT_LIB=/usr/local/lib
     export LUAJIT_INC=/usr/local/include/luajit-2.1
     ldconfig
 EOT
 
 RUN <<EOT
+    set -e
     cd /usr/src/ModSecurity
-    git submodule init && git submodule update
+    git submodule init
+    git submodule update
     git submodule update --init --recursive
-    ./build.sh && ./configure
-    make -j $(nproc) && make install
+    ./build.sh
+    ./configure
+    make -j $(nproc)
+    make install
 EOT
 
 RUN <<EOT
+    set -e
     cd /usr/src/libmaxminddb
-    ./bootstrap && mkdir build && cd build
-    cmake .. && cmake --build .
-    ctest -V . && cmake --build . --target install
+    ./bootstrap
+    mkdir build
+    cd build
+    cmake ..
+    cmake --build .
+    ctest -V .
+    cmake --build . --target install
 EOT
 
 RUN <<EOT
+    set -e
     cd /usr/src/njs
-    ./configure && make -j $(nproc)
+    ./configure
+    make -j $(nproc)
     install -m755 build/njs /usr/local/bin/
 EOT
 
@@ -123,7 +151,8 @@ RUN <<EOT
     # offered values, so apply the component-export patch before building.
     git apply --verbose /usr/src/patches/aws-lc-client-hello-components.patch \
         || patch -p1 < /usr/src/patches/aws-lc-client-hello-components.patch
-    mkdir aws-lc-build && cd aws-lc-build
+    mkdir aws-lc-build
+    cd aws-lc-build
     # Static-only install (CMake default: BUILD_SHARED_LIBS stays OFF).  nginx
     # links libssl.a/libcrypto.a straight into its binary and ends up with NO
     # runtime OpenSSL dependency, so the TLS stack can never drift out of sync
@@ -140,7 +169,8 @@ RUN <<EOT
         ..
     # NOTE: the apt package is called ninja-build but the binary is `ninja`;
     # calling `ninja-build` exits 127 (command not found).
-    ninja && ninja install
+    ninja
+    ninja install
 EOT
 
 RUN <<EOT
@@ -157,6 +187,7 @@ RUN <<EOT
 EOT
 
 RUN <<EOT
+    set -e
     cd /usr/src/nginx
     echo "Applying patches check_1.30.4+.patch"
     patch -p1 < /usr/src/nginx_upstream_check_module/check_1.30.4+.patch
@@ -251,14 +282,47 @@ RUN <<EOT
         --with-cc-opt="-I/usr/local/ssl/include -O3" \
         --with-ld-opt="-L/usr/local/ssl/lib" \
         --build=awslc
-    make -j $(nproc) && make install
+    make -j $(nproc)
+    make install
     cp -rf /usr/src/lua-resty-core/lib/* /usr/local/share/lua/5.1/
     cp -rf /usr/src/lua-resty-lrucache/lib/* /usr/local/share/lua/5.1/
 EOT
 
-RUN /usr/local/nginx/sbin/nginx -V
+RUN <<EOT
+    set -e
+    # Tripwire (extends the old bare `nginx -V` check): the binary must run,
+    # must report AWS-LC, must carry NO *direct* dynamic libssl/libcrypto
+    # dependency, and must carry NO OPENSSL_* symbol-version requirements.
+    # Those last two conditions are the regression guard for the
+    # "version OPENSSL_3.5.0 not found" bug class: if nginx ever links a
+    # system OpenSSL again, the build fails here instead of at container
+    # start.
+    #
+    # The checks inspect the binary's *direct* NEEDED entries and version
+    # needs (readelf), NOT `ldd`: the ldd closure legitimately contains
+    # transitive libssl/libcrypto pulled in by libmodsecurity -> libcurl
+    # (ModSecurity's HTTP-client stack, not nginx's TLS).  At runtime those
+    # resolve from /usr/local/nginx/lib - the closure copied out of this
+    # very stage - whose OpenSSL 3.5.x satisfies the OPENSSL_3.0.0 /
+    # OPENSSL_3.2.0 version nodes libcurl requires.
+    /usr/local/nginx/sbin/nginx -V
+    /usr/local/nginx/sbin/nginx -V 2>&1 | grep -q 'AWS-LC'
+    if readelf -d /usr/local/nginx/sbin/nginx | grep '(NEEDED)' | grep -qE 'libssl|libcrypto'; then
+        echo 'FATAL: nginx has a DIRECT dynamic dependency on libssl/libcrypto:' >&2
+        readelf -d /usr/local/nginx/sbin/nginx | grep '(NEEDED)' >&2
+        exit 1
+    fi
+    if readelf -V /usr/local/nginx/sbin/nginx 2>/dev/null | grep -q 'Name: OPENSSL'; then
+        echo 'FATAL: nginx carries OPENSSL_* symbol-version requirements:' >&2
+        readelf -V /usr/local/nginx/sbin/nginx 2>/dev/null | grep 'Name: OPENSSL' >&2
+        exit 1
+    fi
+    # Informational: transitive ssl/crypto in the closure (modsecurity -> curl).
+    ldd /usr/local/nginx/sbin/nginx | grep -E 'libssl|libcrypto' || true
+EOT
 
 RUN <<EOT
+    set -e
     mkdir -p /usr/local/nginx/lib/
     ldd /usr/local/nginx/sbin/nginx |  cut -d ' ' -f 3 | grep '/' | xargs -i cp {} /usr/local/nginx/lib/
     cp -f \
@@ -277,7 +341,7 @@ EOT
 
 FROM dburianov/modsecurity_rules:latest AS modsecurity_rules
 FROM dburianov/geoip:latest AS geoip
-FROM dburianov/curl:latest AS curl
+# FROM dburianov/curl:latest AS curl
 FROM dburianov/openssl:latest AS openssl
 FROM nginx_awslc_build AS nginx-build
 FROM ubuntu:26.04 AS nginx-release
@@ -286,6 +350,7 @@ LABEL maintainer="Dmytro Burianov <dmytro@burianov.net>"
 ARG CACHEBUST=0
 
 RUN <<EOT
+    set -e
     mkdir -p /usr/local/nginx/logs \
              /usr/local/nginx/conf.docker/ssl.dh/ \
              /usr/local/nginx/lua.docker \
@@ -306,8 +371,8 @@ COPY --from=nginx-build /usr/src/ModSecurity/unicode.mapping /usr/local/modsecur
 COPY --from=nginx-build /usr/bin/envsubst /usr/bin/envsubst
 
 COPY --from=geoip /geoip /usr/local/nginx/geoip
-COPY --from=curl /usr/local/curl/ /usr/local/curl/
-COPY --from=curl /usr/local/bin/httpstat.sh /usr/local/bin/httpstat.sh
+# COPY --from=curl /usr/local/curl/ /usr/local/curl/
+# COPY --from=curl /usr/local/bin/httpstat.sh /usr/local/bin/httpstat.sh
 COPY --from=openssl /usr/local/ssl/ /usr/local/ssl/
 
 COPY docker-entrypoint.sh /docker-entrypoint.sh
@@ -318,36 +383,46 @@ RUN <<EOT
     set -e
     echo "Configuring libs and copy default configs"
     echo "/usr/local/nginx/lib/" > /etc/ld.so.conf.d/nginx.conf
-    #    echo "/usr/local/curl/lib" > /etc/ld.so.conf.d/curl.conf
-    echo "/usr/local/ssl/lib64" > /etc/ld.so.conf.d/openssl.conf
-    echo "/usr/local/ssl/lib" >> /etc/ld.so.conf.d/openssl.conf
+    # echo "/usr/local/curl/lib" > /etc/ld.so.conf.d/curl.conf
+    # echo "/usr/local/ssl/lib64" > /etc/ld.so.conf.d/openssl.conf
+    # echo "/usr/local/ssl/lib" >> /etc/ld.so.conf.d/openssl.conf
     ldconfig -v
     cp -rf /usr/local/nginx/conf.docker/* /usr/local/nginx/conf/
-    # The runtime /usr/local/ssl comes from the dburianov/openssl stage (CLI,
-    # openssl.cnf and the lib64 libs the curl helper needs).  Drop the distro
-    # CLI stubs, the helper's stale share/ tree and the AWS-LC static archives
-    # copied over from the build stage - nginx links AWS-LC statically, so the
-    # .a files are dead weight (~tens of MB) at runtime.
+    # The runtime /usr/local/ssl is the dburianov/openssl helper's tree
+    # (openssl CLI, openssl.cnf and the lib64 libs), merged over the build
+    # stage's static AWS-LC install - the COPY ordering above means the
+    # helper wins for any file it ships.  Drop the distro CLI stubs (the
+    # 26.04 base ships no openssl CLI at all, so this is belt-and-braces),
+    # both stages' share/ trees and any static archives: nginx links AWS-LC
+    # statically, so the .a files are dead weight (~tens of MB) at runtime.
     rm -rf /usr/bin/c_rehash /usr/bin/openssl /usr/local/ssl/share/* \
-           /usr/local/ssl/lib/*.a
+           /usr/local/ssl/lib/*.a /usr/local/ssl/lib64/*.a
     chmod +x /docker-entrypoint.sh
-    # Refresh the TLS config from the base system *if* one exists.  A bare
-    # ubuntu base has no /etc/ssl/openssl.cnf and the helper stage already
-    # ships /usr/local/ssl/openssl.cnf, so this must not fail the build.
-    if [ -f /etc/ssl/openssl.cnf ]; then
-        cp /etc/ssl/openssl.cnf /usr/local/ssl/openssl.cnf
-    fi
+    # # Refresh the TLS config from the base system *if* one exists.  A bare
+    # # ubuntu base has no /etc/ssl/openssl.cnf and the helper stage already
+    # # ships /usr/local/ssl/openssl.cnf, so this must not fail the build.
+    # if [ -f /etc/ssl/openssl.cnf ]; then
+    #     cp /etc/ssl/openssl.cnf /usr/local/ssl/openssl.cnf
+    # fi
     cp -f /usr/local/nginx/conf.docker/conf.d.inc/ocsp.conf.quictls.inc /usr/local/nginx/conf.docker/conf.d.inc/ocsp.conf.inc
 EOT
 
+# Helper's TLS libs first (they pair with the openssl CLI shipped beside
+# them).  nginx itself has no dynamic ssl/crypto dependency at all (AWS-LC
+# is linked statically - enforced by the build tripwire), so this ordering
+# only affects ModSecurity's libcurl client stack, whose OPENSSL_3.0.0 /
+# OPENSSL_3.2.0 version-node requirements the helper libs satisfy.  The
+# build-matched closure in /usr/local/nginx/lib backs it up via
+# /etc/ld.so.conf.d/nginx.conf.
 ENV LD_LIBRARY_PATH=/usr/local/ssl/lib:/usr/local/ssl/lib64
-ENV PATH=/usr/local/nginx/sbin:/usr/local/curl/bin:/usr/local/ssl/bin:$PATH
+# ENV PATH=/usr/local/nginx/sbin:/usr/local/curl/bin:/usr/local/ssl/bin:$PATH
+ENV PATH=/usr/local/nginx/sbin:/usr/local/ssl/bin:$PATH
 
-RUN echo 'alias curl="LD_LIBRARY_PATH=/usr/local/ssl/lib:/usr/local/ssl/lib64:/usr/local/curl/lib:\$LD_LIBRARY_PATH curl"' | tee -a /root/.bashrc
+# RUN echo 'alias curl="LD_LIBRARY_PATH=/usr/local/ssl/lib:/usr/local/ssl/lib64:/usr/local/curl/lib:\$LD_LIBRARY_PATH curl"' | tee -a /root/.bashrc
 
-EXPOSE 80/tcp 443/tcp 443/udp 1935/tcp
+# EXPOSE 80/tcp 443/tcp 443/udp 1935/tcp
 
-VOLUME ["/usr/local/nginx/conf", "/usr/local/nginx/html", "/usr/local/nginx/lua", "/usr/local/nginx/logs", "/usr/local/nginx/cache"]
+# VOLUME ["/usr/local/nginx/conf", "/usr/local/nginx/html", "/usr/local/nginx/lua", "/usr/local/nginx/logs", "/usr/local/nginx/cache"]
 
 STOPSIGNAL SIGQUIT
 
